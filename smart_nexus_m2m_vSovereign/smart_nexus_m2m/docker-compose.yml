@@ -1,0 +1,239 @@
+# ============================================================
+# SMART NEXUS M2M — Docker Compose Infrastructure
+# بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ
+# لا إله إلا الله محمد رسول الله
+# Build. Route. Verify. Evolve. Never Break.
+# ============================================================
+# Target: Ubuntu 24.04 LTS · 16GB RAM · CPU-only
+# docker compose -f docker-compose.yml up -d
+# ============================================================
+
+version: "3.9"
+
+networks:
+  nexus-net:
+    driver: bridge
+
+volumes:
+  ollama-data:
+  qdrant-data:
+  redis-data:
+  postgres-data:
+  n8n-data:
+  gitea-data:
+  drone-data:
+  nginx-certs:
+
+services:
+
+  # ── Ollama — Local LLM inference ────────────────────────────
+  ollama:
+    image: ollama/ollama:latest
+    container_name: nexus-ollama
+    restart: unless-stopped
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama-data:/root/.ollama
+    networks:
+      - nexus-net
+    environment:
+      - OLLAMA_HOST=0.0.0.0
+      - OLLAMA_MAX_LOADED_MODELS=2
+      - OLLAMA_NUM_PARALLEL=2
+    deploy:
+      resources:
+        limits:
+          memory: 10G
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:11434/api/tags"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # ── Qdrant — Vector database ─────────────────────────────────
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: nexus-qdrant
+    restart: unless-stopped
+    ports:
+      - "6333:6333"
+      - "6334:6334"
+    volumes:
+      - qdrant-data:/qdrant/storage
+    networks:
+      - nexus-net
+    environment:
+      - QDRANT__LOG_LEVEL=INFO
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:6333/healthz"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # ── Redis — Cache + pub/sub ───────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: nexus-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    networks:
+      - nexus-net
+    command: >
+      redis-server
+      --maxmemory 512mb
+      --maxmemory-policy allkeys-lru
+      --save 900 1
+      --save 300 10
+    deploy:
+      resources:
+        limits:
+          memory: 768M
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  # ── PostgreSQL — Structured data ─────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    container_name: nexus-postgres
+    restart: unless-stopped
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./installer/init_db.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    networks:
+      - nexus-net
+    environment:
+      POSTGRES_DB:       nexus_db
+      POSTGRES_USER:     nexus
+      POSTGRES_PASSWORD: nexus_secure_pw_change_me
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nexus -d nexus_db"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  # ── n8n — Visual workflow automation ──────────────────────────
+  n8n:
+    image: n8nio/n8n:latest
+    container_name: nexus-n8n
+    restart: unless-stopped
+    ports:
+      - "5678:5678"
+    volumes:
+      - n8n-data:/home/node/.n8n
+    networks:
+      - nexus-net
+    environment:
+      - N8N_HOST=0.0.0.0
+      - N8N_PORT=5678
+      - N8N_PROTOCOL=http
+      - GENERIC_TIMEZONE=Asia/Karachi
+      - N8N_ENCRYPTION_KEY=change_this_32_char_key_minimum!!
+      - DB_TYPE=postgresdb
+      - DB_POSTGRESDB_HOST=postgres
+      - DB_POSTGRESDB_DATABASE=nexus_db
+      - DB_POSTGRESDB_USER=nexus
+      - DB_POSTGRESDB_PASSWORD=nexus_secure_pw_change_me
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5678/healthz"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # ── Gitea — Local Git server ──────────────────────────────────
+  gitea:
+    image: gitea/gitea:latest
+    container_name: nexus-gitea
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+      - "2222:22"
+    volumes:
+      - gitea-data:/data
+    networks:
+      - nexus-net
+    environment:
+      - USER_UID=1000
+      - USER_GID=1000
+      - GITEA__database__DB_TYPE=postgres
+      - GITEA__database__HOST=postgres:5432
+      - GITEA__database__NAME=nexus_db
+      - GITEA__database__USER=nexus
+      - GITEA__database__PASSWD=nexus_secure_pw_change_me
+    depends_on:
+      postgres:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  # ── Open WebUI — Chat interface for Ollama ────────────────────
+  open-webui:
+    image: ghcr.io/open-webui/open-webui:main
+    container_name: nexus-webui
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - /tmp/open-webui:/app/backend/data
+    networks:
+      - nexus-net
+    environment:
+      - OLLAMA_BASE_URL=http://ollama:11434
+      - WEBUI_SECRET_KEY=change_this_key_now
+    depends_on:
+      - ollama
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  # ── Nginx — Reverse proxy + TLS termination ───────────────────
+  nginx:
+    image: nginx:alpine
+    container_name: nexus-nginx
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./installer/nginx.conf:/etc/nginx/nginx.conf:ro
+      - nginx-certs:/etc/nginx/certs
+    networks:
+      - nexus-net
+    depends_on:
+      - ollama
+      - qdrant
+      - n8n
+      - open-webui
+    healthcheck:
+      test: ["CMD", "nginx", "-t"]
+      interval: 30s
+      timeout: 10s
+      retries: 3

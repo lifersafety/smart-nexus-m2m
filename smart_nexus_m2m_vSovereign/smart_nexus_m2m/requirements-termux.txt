@@ -1,0 +1,15 @@
+# ============================================================
+# SMART NEXUS M2M — TERMUX REQUIREMENTS (lightweight)
+# بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ
+# ============================================================
+textual>=0.54.0
+rich>=13.7.0
+aiohttp>=3.9.0
+httpx>=0.27.0
+pydantic>=2.0.0
+pyyaml>=6.0
+python-dotenv>=1.0.0
+requests>=2.31.0
+psutil>=5.9.8
+schedule>=1.2.0
+redis>=5.0.0
